@@ -19,14 +19,14 @@ IMG_VERSION_ALPINE="latest"
 DEP_VERSION_GOLANG="1.27.4"
 IMG_VERSION_GOLANG="${DEP_VERSION_GOLANG}-alpine"
 IMG_VERSION_NODE="24.22.3"
-DEP_VERSION_NGINX="1.31.8"
+DEP_VERSION_NGINX="1.31.9"
 IMG_VERSION_NGINX="${DEP_VERSION_NGINX}-alpine"
 IMG_VERSION_REGISTRY="3"
 IMG_VERSION_HTTPD="2"
 
 # single 基础系统与软件源约束.
-IMG_VERSION_UBUNTU="24.04"
-# noble 是 Ubuntu 24.04 的固定发行代号, 24.04.x 更新无需修改, 更换 Ubuntu 发行版时需同步调整.
+IMG_VERSION_UBUNTU="26.04"
+# noble 是 Ubuntu 26.04 的固定发行代号, 26.04.x 更新无需修改, 更换 Ubuntu 发行版时需同步调整.
 SINGLE_UBUNTU_CODENAME="noble"
 # 1 是 nginx 官方 apt 包的打包修订号, 并非永久固定; 常规升级通常不变, 若官方调整修订号需核验.
 # noble 部分跟随 Ubuntu 发行代号, 此后缀不是 nginx 应用版本.
