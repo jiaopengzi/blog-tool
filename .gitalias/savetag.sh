@@ -3,72 +3,94 @@
 # Author      : jiaopengzi
 # Blog        : https://jiaopengzi.com
 # Copyright   : Copyright (c) 2025 by jiaopengzi, All Rights Reserved.
-# Description : 根据 CHANGELOG.md 提交变更并打 Git 标签
+# Description : 根据已提交的 CHANGELOG.md 为当前提交创建并推送 Git 标签.
 
-# 设置 Git 别名命令:
-# git config --global alias.savetag '!bash ./.gitalias/savetag.sh'
-# 设置好别名后, 只需运行命令: git savetag 即可.
+# 用法: git savetag [--dry-run]. 请先自行提交发布资料.
+# 配置: git config --local alias.savetag '!bash ./.gitalias/savetag.sh'.
+# 从当前提交读取版本, 只创建并推送该版本的注释标签.
 
-# 参数校验: 不允许传参
-if [ $# -gt 0 ]; then
-    echo "❌ 错误: 此命令无需手动传入版本号。"
-    echo "   只需运行: git savetag"
+set -euo pipefail
+
+# 输出错误并以非零退出. 参数为错误说明, 不含远端地址或传输凭据.
+fail() {
+    printf '错误: %s\n' "$*" >&2
     exit 1
-fi
+}
 
-# 本地辅助模式: TAG_ONLY=true 时仅打 tag, 不提交 CHANGELOG.md
-TAG_ONLY=${TAG_ONLY:-false}
-
-# 检查 CHANGELOG.md 是否存在
-if [ ! -f "CHANGELOG.md" ]; then
-    echo "❌ 错误: 找不到 CHANGELOG.md 文件"
-    exit 1
-fi
-
-# 从 CHANGELOG.md 提取第一个 ## [版本号]
-VERSION=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' CHANGELOG.md | head -n 1)
-if [ -z "$VERSION" ]; then
-    echo "❌ 错误: 无法从 CHANGELOG.md 中提取版本号。"
-    exit 1
-fi
-
-# 参考: https://semver.org/lang/zh-CN/ 要求示例 v1.2.3
-# 判断版本号是否符合语义化版本规范并且必须以小写 v 开头 (使用 POSIX ERE via grep -E)
-SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-if ! printf '%s' "$VERSION" | grep -E -q "$SEMVER_RE"; then
-    echo "❌ 错误: 提取的版本号 '$VERSION' 不符合要求; 必须以小写字母 v 开头(例如 v1.2.3), 且遵循语义化版本规范(SemVer)."
-    exit 1
-fi
-
-echo "✅ 检测到版本号:  $VERSION"
-
-# # 检查 Git 仓库是否有未提交的更改
-# if ! git diff --quiet || ! git diff --cached --quiet; then
-#     echo "❌ 错误: 发现未提交的更改，请先提交或暂存这些更改。"
-#     exit 1
-# fi
-
-# 检查是否已存在相同的 Git 标签
-if git rev-parse "$VERSION" >/dev/null 2>&1; then
-    echo "❌ 错误: Git 标签 '$VERSION' 已存在，请更新 CHANGELOG.md 中的版本号。"
-    exit 1
-fi
-
-if [ "$TAG_ONLY" != "true" ]; then
-    # 检查 CHANGELOG.md 是否有修改
-    if git diff --quiet HEAD -- CHANGELOG.md; then
-        echo "❌ 错误: CHANGELOG.md 没有检测到修改, 请先更新 CHANGELOG.md 文件"
-        exit 1
+# 核验目标提交和发布文件. HEAD 变化或发布文件存在未提交修改时退出.
+assert_baseline() {
+    local current_head
+    current_head=$(git rev-parse --verify 'HEAD^{commit}') || fail '无法读取当前 HEAD.'
+    [[ "$current_head" == "$HEAD_COMMIT" ]] || fail 'HEAD 已变化, 请重新核验版本.'
+    if ! git --no-optional-locks diff --quiet --no-ext-diff --cached "$HEAD_COMMIT" -- "${RELEASE_FILES[@]}" ||
+        ! git --no-optional-locks diff --quiet --no-ext-diff -- "${RELEASE_FILES[@]}"; then
+        fail "请先提交发布文件: ${RELEASE_FILES[*]}."
     fi
+}
+
+# 检查指定远端的每个实际推送地址. 已有同名标签或查询失败时退出.
+assert_remote_tag_absent() {
+    local remote=$1 push_urls push_url code
+
+    push_urls=$(git remote get-url --push --all "$remote" 2>/dev/null) ||
+        fail "无法读取 $remote 的推送地址."
+    [[ -n "$push_urls" ]] || fail "$remote 缺少推送地址."
+    while IFS= read -r push_url; do
+        if git ls-remote --exit-code --refs -- "$push_url" "$TAG_REF" >/dev/null 2>&1; then
+            fail "$remote 的推送目标已存在标签 $VERSION."
+        else
+            code=$?
+            ((code == 2)) || fail "无法核验 $remote 的标签 (Git 退出码 $code)."
+        fi
+    done <<< "$push_urls"
+}
+
+if (($# > 1)) || { (($# == 1)) && [[ "$1" != --dry-run ]]; }; then
+    fail '用法: git savetag [--dry-run].'
 fi
 
-COMMIT_MSG="Release:  $VERSION"
-TAG_NAME="$VERSION"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+cd -- "$SCRIPT_DIR/.."
+GIT_ROOT=$(git rev-parse --show-toplevel) || fail '无法定位 Git 仓库.'
+[[ "$(cd -- "$GIT_ROOT" && pwd -P)" == "$(pwd -P)" ]] || fail '脚本必须位于仓库的 .gitalias 目录.'
 
-if [ "$TAG_ONLY" = "true" ]; then
-    echo "🏷️  仅打标签: $TAG_NAME"
-    git tag "$TAG_NAME" && git push origin "$TAG_NAME"
+RELEASE_FILES=(CHANGELOG.md)
+REMOTES=(origin)
+HEAD_COMMIT=$(git rev-parse --verify 'HEAD^{commit}') || fail '无法读取当前 HEAD.'
+assert_baseline
+
+# 从目标提交读取 CHANGELOG 的首个版本标题, 保留现有的小写 v 和 SemVer 规则.
+VERSION=$(git show "$HEAD_COMMIT:CHANGELOG.md" 2>/dev/null | sed -n 's/^## \[\([^]]*\)\].*/\1/p') ||
+    fail '无法读取当前提交中的 CHANGELOG.md.'
+VERSION=${VERSION%%$'\n'*}
+[[ -n "$VERSION" ]] || fail '无法从已提交的 CHANGELOG.md 提取版本号.'
+SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+[[ "$VERSION" =~ $SEMVER_RE ]] ||
+    fail "版本号 '$VERSION' 不符合要求, 请使用以小写 v 开头的 SemVer (例如 v1.2.3)."
+TAG_REF="refs/tags/$VERSION"
+if git show-ref --verify --quiet "$TAG_REF"; then
+    fail "本地标签已存在: $VERSION."
 else
-    echo "📦 准备提交并打标签: $TAG_NAME"
-    git add CHANGELOG.md && git commit -m "$COMMIT_MSG" && git push && git tag "$TAG_NAME" && git push origin "$TAG_NAME"
+    code=$?
+    ((code == 1)) || fail "无法核验本地标签 (Git 退出码 $code)."
 fi
+
+for remote in "${REMOTES[@]}"; do
+    assert_remote_tag_absent "$remote"
+done
+
+assert_baseline
+if [[ "${1:-}" == --dry-run ]]; then
+    printf 'DRY RUN: 将为提交 %s 创建注释标签 %s, 并推送到 %s.\n' "$HEAD_COMMIT" "$VERSION" "${REMOTES[*]}"
+    exit 0
+fi
+git tag --annotate --message "Release: $VERSION" -- "$VERSION" "$HEAD_COMMIT" ||
+    fail "创建本地标签 $VERSION 失败."
+
+# 显式指定标签引用, 避免默认 push 配置附带分支、其他标签或子模块.
+for remote in "${REMOTES[@]}"; do
+    if ! git push --no-follow-tags --recurse-submodules=no "$remote" "$TAG_REF:$TAG_REF" >/dev/null 2>&1; then
+        fail "推送标签到 $remote 失败. 本地标签 $VERSION 已保留, 请核验远端标签状态."
+    fi
+    printf '已将标签 %s 推送到 %s.\n' "$VERSION" "$remote"
+done
