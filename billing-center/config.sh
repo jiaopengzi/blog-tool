@@ -104,12 +104,13 @@ billing_center_migrate_runtime_config() {
     log_info "billing-center nginx 配置已同步到目标镜像: $billing_center_image"
 }
 
-# 复制 billing-center nginx 配置文件
+# 复制 billing-center nginx 基础配置, 仅用于全新安装, 不复制证书.
+# 参数: 无.
+# 返回: 输出配置复制完成日志.
 copy_billing_center_nginx_config() {
-
     log_debug "run copy_billing_center_nginx_config"
 
-    dir_billing_center="$DATA_VOLUME_DIR/billing-center/nginx"
+    local dir_billing_center="$DATA_VOLUME_DIR/billing-center/nginx"
 
     sudo rm -rf "$dir_billing_center"
 
@@ -121,8 +122,28 @@ copy_billing_center_nginx_config() {
 
     docker_create_billing_center_temp_container run_copy_config "latest"
 
+    # 目录已经存在, 主要是修改权限.
+    if [[ ! -d "$DATA_VOLUME_DIR" ]]; then
+        setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR"
+    fi
+
+    setup_directory "$JPZ_UID" "$JPZ_GID" 755 \
+        "$DATA_VOLUME_DIR/billing-center" \
+        "$dir_billing_center"
+
+    log_info "billing-center 复制 nginx 配置文件到 volume success"
+}
+
+# 将共用证书复制到 billing-center nginx 的 SSL 目录, 不重建 nginx 配置.
+# 参数: 无.
+# 返回: 成功时返回 0, 缺少证书或写入失败时返回 1.
+copy_billing_center_config_ssl() {
+    log_debug "run copy_billing_center_config_ssl"
+
+    local dir_ssl="$DATA_VOLUME_DIR/billing-center/nginx/ssl"
+
     # 如果当前目录下 certs_nginx 文件夹不存在则输出提示
-    if [ ! -d "$CERTS_NGINX" ]; then
+    if [[ ! -d "$CERTS_NGINX" ]]; then
         echo "========================================"
         echo "    请将证书 $CERTS_NGINX 文件夹放到当前目录"
         echo "    证书文件夹结构如下:"
@@ -131,36 +152,33 @@ copy_billing_center_nginx_config() {
         echo "    └── cert.pem"
         echo "========================================"
         log_error "请将证书 $CERTS_NGINX 文件夹放到当前目录"
-        exit 1
+        return 1
     fi
 
-    # 目录已经存在，主要是修改权限
-    if [ ! -d "$DATA_VOLUME_DIR" ]; then
-        # 如果不存在则创建
-        setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR"
+    if [[ ! -f "$CERTS_NGINX/cert.pem" || ! -s "$CERTS_NGINX/cert.pem" ||
+        ! -f "$CERTS_NGINX/cert.key" || ! -s "$CERTS_NGINX/cert.key" ]]; then
+        log_error "证书目录 $CERTS_NGINX 缺少非空的 cert.pem 或 cert.key"
+        return 1
     fi
 
-    setup_directory "$JPZ_UID" "$JPZ_GID" 755 \
-        "$DATA_VOLUME_DIR/billing-center" \
-        "$DATA_VOLUME_DIR/billing-center/nginx" \
-        "$DATA_VOLUME_DIR/billing-center/nginx/ssl"
-
-    # 判断当前目录是否为空
-    if [ -z "$(ls -A "$CERTS_NGINX")" ]; then
-        log_error "证书目录 $CERTS_NGINX 为空, 请添加证书文件"
-
-        ssl_msg "$RED"
-        exit 1
+    if ! sudo mkdir -p "$dir_ssl"; then
+        log_error "创建 billing-center 证书目录失败: $dir_ssl"
+        return 1
     fi
 
-    # 将证书 certs_nginx 目录复制到 volume/billing-center/nginx/ssl 目录
-    # **注意这里的引号不要将星号包裹,否则会报错 cp: 对 '/path/to/volume/certs_nginx/*' 调用 stat 失败: 没有那个文件或目录**
-    sudo cp -r "$CERTS_NGINX"/* "$DATA_VOLUME_DIR/billing-center/nginx/ssl/"
+    # 保留通配符展开, 复制 certs_nginx 中的证书及附加文件.
+    if ! sudo cp -r "$CERTS_NGINX"/* "$dir_ssl/"; then
+        log_error "复制 billing-center 证书失败: $CERTS_NGINX -> $dir_ssl"
+        return 1
+    fi
 
     # 修改证书目录权限
-    setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR/billing-center/nginx/ssl/"
+    if ! sudo chown -R "$JPZ_UID:$JPZ_GID" "$dir_ssl" || ! sudo chmod -R 755 "$dir_ssl"; then
+        log_error "设置 billing-center 证书目录权限失败: $dir_ssl"
+        return 1
+    fi
 
-    log_info "billing-center 复制 nginx 配置文件到 volume success"
+    log_info "billing-center 证书已复制到 $dir_ssl"
 }
 
 # 更新 billing-center 配置文件中的数据库密码

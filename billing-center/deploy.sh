@@ -357,9 +357,11 @@ wait_billing_center_start() {
     log_info "billing-center 启动完成"
 }
 
-# 启动 billing_center 容器
+# 迁移 nginx 配置并使用已部署的证书启动 billing_center 容器.
+# 参数: 无.
+# 返回: 启动成功时返回 0, 配置迁移或启动失败时返回非 0.
 docker_billing_center_start() {
-    log_debug "run docker_billing_center_install"
+    log_debug "run docker_billing_center_start"
     billing_center_migrate_runtime_config || return 1
     sudo docker compose -f "$DOCKER_COMPOSE_FILE_BILLING_CENTER" -p "$DOCKER_COMPOSE_PROJECT_NAME_BILLING_CENTER" up -d
 
@@ -376,14 +378,19 @@ docker_billing_center_stop() {
     sudo docker compose -f "$DOCKER_COMPOSE_FILE_BILLING_CENTER" -p "$DOCKER_COMPOSE_PROJECT_NAME_BILLING_CENTER" down || true
 }
 
-# 重启 billing_center 容器
+# 停止 billing_center 容器, 同步共用证书后重新启动.
+# 参数: 无.
+# 返回: 重启成功时返回 0, 证书同步或启动失败时返回非 0.
 docker_billing_center_restart() {
     log_debug "run docker_billing_center_restart"
     docker_billing_center_stop
+    copy_billing_center_config_ssl || return 1
     docker_billing_center_start
 }
 
-# 设置 billing_center 是否完成初始化
+# 确认后初始化 billing_center 配置和证书, 创建 Compose 文件并启动容器.
+# 参数: 无.
+# 返回: 安装成功或取消时返回 0, 证书同步或启动失败时返回非 0.
 docker_billing_center_install() {
     log_debug "run docker_billing_center_install"
 
@@ -395,6 +402,7 @@ docker_billing_center_install() {
         mkdir_billing_center_volume
         copy_billing_center_server_config
         copy_billing_center_nginx_config
+        copy_billing_center_config_ssl || return 1
 
         create_docker_compose_billing_center
         docker_billing_center_start

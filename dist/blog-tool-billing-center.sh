@@ -6584,10 +6584,9 @@ billing_center_migrate_runtime_config() {
 }
 
 copy_billing_center_nginx_config() {
-
     log_debug "run copy_billing_center_nginx_config"
 
-    dir_billing_center="$DATA_VOLUME_DIR/billing-center/nginx"
+    local dir_billing_center="$DATA_VOLUME_DIR/billing-center/nginx"
 
     sudo rm -rf "$dir_billing_center"
 
@@ -6598,7 +6597,23 @@ copy_billing_center_nginx_config() {
 
     docker_create_billing_center_temp_container run_copy_config "latest"
 
-    if [ ! -d "$CERTS_NGINX" ]; then
+    if [[ ! -d "$DATA_VOLUME_DIR" ]]; then
+        setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR"
+    fi
+
+    setup_directory "$JPZ_UID" "$JPZ_GID" 755 \
+        "$DATA_VOLUME_DIR/billing-center" \
+        "$dir_billing_center"
+
+    log_info "billing-center 复制 nginx 配置文件到 volume success"
+}
+
+copy_billing_center_config_ssl() {
+    log_debug "run copy_billing_center_config_ssl"
+
+    local dir_ssl="$DATA_VOLUME_DIR/billing-center/nginx/ssl"
+
+    if [[ ! -d "$CERTS_NGINX" ]]; then
         echo "========================================"
         echo "    请将证书 $CERTS_NGINX 文件夹放到当前目录"
         echo "    证书文件夹结构如下:"
@@ -6607,30 +6622,31 @@ copy_billing_center_nginx_config() {
         echo "    └── cert.pem"
         echo "========================================"
         log_error "请将证书 $CERTS_NGINX 文件夹放到当前目录"
-        exit 1
+        return 1
     fi
 
-    if [ ! -d "$DATA_VOLUME_DIR" ]; then
-        setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR"
+    if [[ ! -f "$CERTS_NGINX/cert.pem" || ! -s "$CERTS_NGINX/cert.pem" ||
+        ! -f "$CERTS_NGINX/cert.key" || ! -s "$CERTS_NGINX/cert.key" ]]; then
+        log_error "证书目录 $CERTS_NGINX 缺少非空的 cert.pem 或 cert.key"
+        return 1
     fi
 
-    setup_directory "$JPZ_UID" "$JPZ_GID" 755 \
-        "$DATA_VOLUME_DIR/billing-center" \
-        "$DATA_VOLUME_DIR/billing-center/nginx" \
-        "$DATA_VOLUME_DIR/billing-center/nginx/ssl"
-
-    if [ -z "$(ls -A "$CERTS_NGINX")" ]; then
-        log_error "证书目录 $CERTS_NGINX 为空, 请添加证书文件"
-
-        ssl_msg "$RED"
-        exit 1
+    if ! sudo mkdir -p "$dir_ssl"; then
+        log_error "创建 billing-center 证书目录失败: $dir_ssl"
+        return 1
     fi
 
-    sudo cp -r "$CERTS_NGINX"/* "$DATA_VOLUME_DIR/billing-center/nginx/ssl/"
+    if ! sudo cp -r "$CERTS_NGINX"/* "$dir_ssl/"; then
+        log_error "复制 billing-center 证书失败: $CERTS_NGINX -> $dir_ssl"
+        return 1
+    fi
 
-    setup_directory "$JPZ_UID" "$JPZ_GID" 755 "$DATA_VOLUME_DIR/billing-center/nginx/ssl/"
+    if ! sudo chown -R "$JPZ_UID:$JPZ_GID" "$dir_ssl" || ! sudo chmod -R 755 "$dir_ssl"; then
+        log_error "设置 billing-center 证书目录权限失败: $dir_ssl"
+        return 1
+    fi
 
-    log_info "billing-center 复制 nginx 配置文件到 volume success"
+    log_info "billing-center 证书已复制到 $dir_ssl"
 }
 
 server_update_password_key_billing_center() {
@@ -6893,7 +6909,7 @@ wait_billing_center_start() {
 }
 
 docker_billing_center_start() {
-    log_debug "run docker_billing_center_install"
+    log_debug "run docker_billing_center_start"
     billing_center_migrate_runtime_config || return 1
     sudo docker compose -f "$DOCKER_COMPOSE_FILE_BILLING_CENTER" -p "$DOCKER_COMPOSE_PROJECT_NAME_BILLING_CENTER" up -d
 
@@ -6910,6 +6926,7 @@ docker_billing_center_stop() {
 docker_billing_center_restart() {
     log_debug "run docker_billing_center_restart"
     docker_billing_center_stop
+    copy_billing_center_config_ssl || return 1
     docker_billing_center_start
 }
 
@@ -6923,6 +6940,7 @@ docker_billing_center_install() {
         mkdir_billing_center_volume
         copy_billing_center_server_config
         copy_billing_center_nginx_config
+        copy_billing_center_config_ssl || return 1
 
         create_docker_compose_billing_center
         docker_billing_center_start
